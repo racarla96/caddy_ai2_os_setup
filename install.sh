@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# caddy_ai2_os_setup (rama jazzy): aprovisionamiento reproducible de los equipos x86 del Caddy AI2
+# Ubuntu Server 24.04 + kernel PREEMPT_RT propio + ROS 2 Jazzy + CAN + workspace.
+#
+# Uso (como usuario normal, NO root; pide sudo cuando hace falta):
+#   bash install.sh -H hosts/lattepanda-1.env              # todas las etapas
+#   bash install.sh -H hosts/lattepanda-1.env ros can      # solo esas etapas
+# Configuración que se carga, en este orden:
+#   common.env  ->  hosts/<equipo>.env  ->  secrets.env (opcional, NO se sube: WiFi)
+# Etapas: base red rt rtlimits ros can ws   (+ rtfix, manual, tras comprobar el kernel RT)
+# Es idempotente: se puede relanzar entera o por etapas.
+
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+usage() { sed -n '2,12p' "$0"; exit "${1:-0}"; }
+HOST_FILE=""
+while getopts "H:h" opt; do
+  case $opt in
+    H) HOST_FILE="$OPTARG" ;;
+    h) usage 0 ;;
+    *) usage 1 ;;
+  esac
+done
+shift $((OPTIND - 1))
+[[ -z "$HOST_FILE" ]] && { echo "Falta -H hosts/<equipo>.env. Equipos:"; ls "$HERE/hosts"; exit 1; }
+[[ -f "$HOST_FILE" ]] || HOST_FILE="$HERE/$HOST_FILE"
+[[ -f "$HOST_FILE" ]] || { echo "No existe $HOST_FILE"; exit 1; }
+[[ $EUID -eq 0 ]] && { echo "No lo lances como root."; exit 1; }
+
+# shellcheck disable=SC1091
+source "$HERE/common.env"
+# shellcheck disable=SC1090
+source "$HOST_FILE"
+# shellcheck disable=SC1091
+[[ -f "$HERE/secrets.env" ]] && source "$HERE/secrets.env"
+
+mkdir -p "$HERE/logs"
+LOG="$HERE/logs/install_$(basename "$HOST_FILE" .env)_$(date +%Y%m%d_%H%M%S).log"
+exec > >(tee -a "$LOG") 2>&1
+echo "Equipo: $HOST_FILE  |  ROS $ROS_DISTRO  |  kernel RT: $RT_KERNEL $RT_VERSION"
+
+step() { echo -e "\n\033[1;34m▶ $*\033[0m"; }
+warn() { echo -e "\033[1;33m[WARN]\033[0m $*"; }
+APT="sudo DEBIAN_FRONTEND=noninteractive apt-get -y"
+
+sudo -v
+
+# ----------------------------------------------------------------------------
+stage_base() {
+  step "base: actualización, herramientas, hora y hostname"
+  sudo timedatectl set-timezone "$TIMEZONE"
+  sudo timedatectl set-ntp true          # la pila de la BIOS está gastada: la hora viene de NTP
+  $APT update
+  $APT full-upgrade
+  $APT install mokutil git curl wget ca-certificates software-properties-common \
+       build-essential cmake htop tmux nano net-tools iproute2 can-utils \
+       rt-tests linux-tools-common
+  sudo add-apt-repository -y universe
+  if [[ -n "${HOSTNAME_NEW:-}" && "$(hostname)" != "$HOSTNAME_NEW" ]]; then
+    sudo hostnamectl set-hostname "$HOSTNAME_NEW"
+  fi
+  # Equipo embarcado: nunca suspender
+  sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+}
+
+# ----------------------------------------------------------------------------
+stage_red() {
+  step "red: netplan (cable al coche + WiFi opcional)"
+  local eth="${ETH_IFACE:-}"
+  if [[ -z "$eth" ]]; then
+    eth="$(ls /sys/class/net | grep -E '^(en|eth)' | head -n1 || true)"
+  fi
+  [[ -z "$eth" ]] && { warn "No encuentro interfaz cableada; salto la etapa."; return; }
+  local f=/etc/netplan/60-caddy-ai2.yaml
+  {
+    echo "network:"
+    echo "  version: 2"
+    echo "  ethernets:"
+    echo "    $eth:"
+    echo "      dhcp4: false"
+    echo "      addresses: [$ETH_ADDR]"
+    if [[ -n "${WIFI_SSID:-}" ]]; then
+      local wl; wl="$(ls /sys/class/net | grep -E '^wl' | head -n1 || true)"
+      if [[ -n "$wl" ]]; then
+        $APT install wpasupplicant
+        echo "  wifis:"
+        echo "    $wl:"
+        echo "      dhcp4: true"
+        echo "      access-points:"
+        echo "        \"$WIFI_SSID\":"
+        echo "          password: \"$WIFI_PASS\""
+      else
+        warn "Hay WIFI_SSID pero no encuentro interfaz wl*."
+      fi
+    fi
+  } | sudo tee "$f" >/dev/null
+  sudo chmod 600 "$f"
+  sudo netplan generate
+  echo "Escrito $f para $eth. Aplícalo DESDE LA CONSOLA (no por SSH) con: sudo netplan try"
+}
+
+# ----------------------------------------------------------------------------
+stage_rt() {
+  step "rt: kernel PREEMPT_RT propio ($RT_KERNEL)"
+  [[ "$RT_KERNEL" == "none" ]] && { echo "RT_KERNEL=none, no toco el kernel."; return; }
+  local base="https://github.com/racarla96/caddy_ai2_linux_rt_kernel/releases/download/v${RT_VERSION}"
+  local img="linux-image-${RT_VERSION}_${RT_PKGVER}_amd64.deb"
+  local hdr="linux-headers-${RT_VERSION}_${RT_PKGVER}_amd64.deb"
+  local dir; dir="$(mktemp -d)"
+  if ! dpkg -s "linux-image-${RT_VERSION}" >/dev/null 2>&1; then
+    curl -fL -o "$dir/$img" "$base/$img"
+    curl -fL -o "$dir/$hdr" "$base/$hdr"
+    curl -fL -o "$dir/SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null || cp "$HERE/kernel/SHA256SUMS" "$dir/"
+    ( cd "$dir" && grep -E "$img|$hdr" SHA256SUMS | sha256sum -c - )
+    $APT install "$dir/$img" "$dir/$hdr"
+  fi
+  # El .deb no está firmado: con Secure Boot activo no arrancará.
+  if command -v mokutil >/dev/null && mokutil --sb-state 2>/dev/null | grep -qi enabled; then
+    warn "Secure Boot ACTIVADO: desactívalo en la BIOS (DEL) o el kernel RT no arrancará."
+  fi
+  # GRUB: menú visible, sin quiet/splash (para ver dónde se para si se cuelga)
+  # y el kernel genérico como predeterminado hasta comprobar que el RT arranca.
+  sudo sed -i -E \
+    -e 's/^GRUB_DEFAULT=.*/GRUB_DEFAULT=saved/' \
+    -e 's/^GRUB_TIMEOUT_STYLE=.*/GRUB_TIMEOUT_STYLE=menu/' \
+    -e 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=5/' \
+    -e 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT=""/' /etc/default/grub
+  sudo update-grub
+  local gen; gen="$(ls /boot/vmlinuz-*-generic | sort -V | tail -n1 | sed 's|/boot/vmlinuz-||')"
+  sudo grub-set-default "Advanced options for Ubuntu>Ubuntu, with Linux $gen"
+  sudo grub-reboot "Advanced options for Ubuntu>Ubuntu, with Linux ${RT_VERSION}"
+  echo "Próximo arranque (solo UNA vez): ${RT_VERSION}. Si se cuelga, apaga y enciende: vuelve al genérico ($gen)."
+  echo "Si arranca bien, déjalo fijo con: bash install.sh -H $HOST_FILE rtfix"
+}
+
+stage_rtfix() {
+  step "rtfix: dejar ${RT_VERSION} como kernel por defecto"
+  [[ "$(uname -r)" == "${RT_VERSION}" ]] || { warn "Ahora corre $(uname -r), no ${RT_VERSION}. No cambio nada."; return; }
+  sudo grub-set-default "Advanced options for Ubuntu>Ubuntu, with Linux ${RT_VERSION}"
+  echo "Hecho. realtime=$(cat /sys/kernel/realtime 2>/dev/null || echo '?')  $(uname -v)"
+}
+
+# ----------------------------------------------------------------------------
+stage_rtlimits() {
+  step "rtlimits: prioridad RT y memlock para ros2_control"
+  getent group realtime >/dev/null || sudo groupadd realtime
+  sudo usermod -aG realtime "$USER"
+  sudo tee /etc/security/limits.d/90-realtime.conf >/dev/null <<'LIM'
+@realtime soft rtprio 99
+@realtime hard rtprio 99
+@realtime soft priority 99
+@realtime hard priority 99
+@realtime soft memlock unlimited
+@realtime hard memlock unlimited
+LIM
+  echo "Cierra sesión y vuelve a entrar para que se aplique el grupo realtime."
+}
+
+# ----------------------------------------------------------------------------
+stage_ros() {
+  step "ros: ROS 2 $ROS_DISTRO"
+  if ! dpkg -s ros2-apt-source >/dev/null 2>&1; then
+    local ver codename
+    ver="$(curl -fsSL https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest \
+           | grep -F '"tag_name"' | awk -F'"' '{print $4}')"
+    codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+    curl -fsSL -o /tmp/ros2-apt-source.deb \
+      "https://github.com/ros-infrastructure/ros-apt-source/releases/download/${ver}/ros2-apt-source_${ver}.${codename}_all.deb"
+    sudo dpkg -i /tmp/ros2-apt-source.deb
+  fi
+  $APT update
+  $APT install "ros-$ROS_DISTRO-ros-base" ros-dev-tools \
+       "ros-$ROS_DISTRO-ros2-control" "ros-$ROS_DISTRO-ros2-controllers" \
+       "ros-$ROS_DISTRO-xacro" "ros-$ROS_DISTRO-robot-state-publisher" \
+       python3-jinja2 libmodbus-dev
+  [[ -f /etc/ros/rosdep/sources.list.d/20-default.list ]] || sudo rosdep init
+  rosdep update
+  grep -q "/opt/ros/$ROS_DISTRO/setup.bash" ~/.bashrc || \
+    echo "source /opt/ros/$ROS_DISTRO/setup.bash" >> ~/.bashrc
+}
+
+# ----------------------------------------------------------------------------
+can_rule() {  # nombre serial bitrate fichero
+  local name=$1 serial=$2 bitrate=$3 file=$4
+  if [[ -z "$serial" ]]; then
+    warn "Sin número de serie para $name; no creo $file."
+    return
+  fi
+  echo "SUBSYSTEM==\"net\", ACTION==\"add\", ATTRS{serial}==\"$serial\", NAME=\"$name\", RUN+=\"/bin/sh -c 'sleep 1 && /sbin/ip link set $name type can bitrate $bitrate && /sbin/ip link set up $name'\"" \
+    | sudo tee "$file" >/dev/null
+  echo "Regla $file -> $name @ $bitrate"
+}
+stage_can() {
+  step "can: reglas udev can_steer_drv / can_trac_drv"
+  echo "Adaptadores CAN vistos ahora:"
+  for i in /sys/class/net/*; do
+    [[ "$(cat "$i/type" 2>/dev/null)" == "280" ]] || continue
+    echo "  $(basename "$i"): $(udevadm info -a "$i" | grep -m1 'ATTRS{serial}' || echo 'sin serial')"
+  done
+  can_rule can_steer_drv "${CAN_STEER_SERIAL:-}" 1000000 /etc/udev/rules.d/81-can-usb-steering.rules
+  can_rule can_trac_drv  "${CAN_TRAC_SERIAL:-}"  125000  /etc/udev/rules.d/82-can-usb-traction.rules
+  sudo udevadm control --reload-rules
+  echo "Desenchufa y vuelve a enchufar los adaptadores (o reinicia) para que cojan el nombre."
+}
+
+# ----------------------------------------------------------------------------
+stage_ws() {
+  step "ws: workspace lowlevel en $WS_DIR"
+  # shellcheck disable=SC1090
+  set +u; source "/opt/ros/$ROS_DISTRO/setup.bash"; set -u
+  if [[ ! -d "$WS_DIR/.git" ]]; then
+    # Repos públicos: clonar por HTTPS sin clave; los remotos quedan en git@ para hacer push con ssh -A.
+    git -c url."https://github.com/".insteadOf="git@github.com:" \
+        clone --recurse-submodules -b "$WS_BRANCH" "$WS_REPO" "$WS_DIR"
+  else
+    git -C "$WS_DIR" -c url."https://github.com/".insteadOf="git@github.com:" pull --recurse-submodules || true
+    git -C "$WS_DIR" -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init --recursive
+  fi
+  cd "$WS_DIR"
+  rosdep install --from-paths src --ignore-src -r -y \
+    --skip-keys "libmodbus $COLCON_SKIP" || warn "rosdep no resolvió alguna clave (revisa arriba)."
+  colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release \
+    --packages-skip $COLCON_SKIP
+  grep -q "$WS_DIR/install/setup.bash" ~/.bashrc || \
+    echo "[ -f $WS_DIR/install/setup.bash ] && source $WS_DIR/install/setup.bash" >> ~/.bashrc
+}
+
+# ----------------------------------------------------------------------------
+ALL=(base red rt rtlimits ros can ws)
+EXTRA=(rtfix)
+STAGES=("$@"); [[ ${#STAGES[@]} -eq 0 ]] && STAGES=("${ALL[@]}")
+for s in "${STAGES[@]}"; do
+  declare -F "stage_$s" >/dev/null || { echo "Etapa desconocida: $s (válidas: ${ALL[*]} ${EXTRA[*]})"; exit 1; }
+  "stage_$s"
+done
+step "Hecho. Log: $LOG"
+echo "Si se instaló el kernel RT o cambiaste grupos: sudo reboot"
