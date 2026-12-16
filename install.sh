@@ -138,6 +138,17 @@ stage_rtfix() {
   step "rtfix: dejar ${RT_VERSION} como kernel por defecto"
   [[ "$(uname -r)" == "${RT_VERSION}" ]] || { warn "Ahora corre $(uname -r), no ${RT_VERSION}. No cambio nada."; return; }
   sudo grub-set-default "Advanced options for Ubuntu>Ubuntu, with Linux ${RT_VERSION}"
+  # Kernel comprobado: arranque directo sin menú. Esc/Shift al arrancar sigue mostrando GRUB,
+  # y tras un arranque fallido (recordfail) el menú sale GRUB_RECORDFAIL_TIMEOUT segundos.
+  sudo sed -i -E \
+    -e "s/^GRUB_TIMEOUT_STYLE=.*/GRUB_TIMEOUT_STYLE=hidden/" \
+    -e "s/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=${GRUB_TIMEOUT_FINAL}/" /etc/default/grub
+  if grep -q '^GRUB_RECORDFAIL_TIMEOUT=' /etc/default/grub; then
+    sudo sed -i -E "s/^GRUB_RECORDFAIL_TIMEOUT=.*/GRUB_RECORDFAIL_TIMEOUT=${GRUB_RECORDFAIL_TIMEOUT}/" /etc/default/grub
+  else
+    echo "GRUB_RECORDFAIL_TIMEOUT=${GRUB_RECORDFAIL_TIMEOUT}" | sudo tee -a /etc/default/grub >/dev/null
+  fi
+  sudo update-grub
   echo "Hecho. realtime=$(cat /sys/kernel/realtime 2>/dev/null || echo '?')  $(uname -v)"
 }
 

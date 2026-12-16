@@ -48,7 +48,7 @@ sudo reboot
 | `base` | `full-upgrade`, herramientas (git, can-utils, rt-tests…), zona horaria + NTP, hostname, sin suspensión |
 | `red` | netplan `/etc/netplan/60-caddy-ai2.yaml`: cable con IP fija + WiFi opcional. Aplicar desde consola con `sudo netplan try` |
 | `rt` | kernel **6.12.43-rt12** de [caddy_ai2_linux_rt_kernel](https://github.com/racarla96/caddy_ai2_linux_rt_kernel) (comprueba SHA256) |
-| `rtfix` | (manual) dejar el kernel RT como predeterminado una vez comprobado |
+| `rtfix` | (manual) dejar el kernel RT como predeterminado una vez comprobado y quitar el menú de GRUB (arranque directo; Esc lo muestra) |
 | `rtlimits` | grupo `realtime`: rtprio 99 y memlock ilimitado |
 | `ros` | ROS 2 Jazzy (ros-base, ros2_control, ros2_controllers, rosdep) |
 | `can` | reglas udev `can_steer_drv` (1 Mbit) y `can_trac_drv` (125 kbit) por número de serie |
