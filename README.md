@@ -11,6 +11,7 @@ hosts/<equipo>.env    lo propio de cada equipo (hostname, IP, serie de los USB-C
 secrets.env.example   WiFi -> copiar a secrets.env (no se sube)
 kernel/SHA256SUMS     sumas de los .deb del kernel RT
 pxe/                  instalar Ubuntu por red desde un portátil (sin USB)
+docs/                 notas de hardware (BIOS con encendido automático)
 ```
 
 ## 1. Instalar Ubuntu Server 24.04
@@ -30,6 +31,13 @@ BIOS está gastada), luego **F7** → `UEFI: PXE IPv4`. El instalador descarga l
 
 > Nota: el `grub.cfg` lleva `root=/dev/ram0`. Sin eso, con 8 GB de RAM la ISO no cabe
 > (`wget: short write: No space left on device`).
+
+### BIOS (una vez por placa)
+
+- Fecha/hora correctas (la pila puede estar gastada) y **Secure Boot desactivado**.
+- **Encendido automático al dar corriente:** la BIOS de serie no lo trae; hay que flashear la BIOS
+  de LattePanda **específica de cada placa** (m3-7Y30, m3-8100Y, i5-8210Y). Ver
+  [docs/bios_autopower.md](docs/bios_autopower.md).
 
 ## 2. Aprovisionar
 
