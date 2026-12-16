@@ -35,5 +35,5 @@ Hay dos tipos de placa en el proyecto:
 
 | Placa | BIOS de arranque visto | Equipo | BIOS auto power-on |
 |---|---|---|---|
-| Alpha 864s (i5-8210Y) | | por anotar | **Flasheada** (2026-12-16, carpeta `Alpha i5-8210y`) |
-| Alpha 864 (m3-8100Y) | `CDJQ-BS-7-S70KR310-KF65B-310-B` (02/2022) | por anotar | Pendiente (carpeta `Alpha m3-8100y`, revisión KR310) |
+| Alpha 864s (i5-8210Y) | | lattepanda-1 | **Flasheada** (2026-12-16, carpeta `Alpha i5-8210y`) |
+| Alpha 864 (m3-8100Y) | por anotar | lattepanda-2 (por confirmar) | Pendiente (carpeta `Alpha m3-8100y`, revisión KR310) |
