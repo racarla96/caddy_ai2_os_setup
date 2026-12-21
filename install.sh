@@ -7,7 +7,8 @@
 #   bash install.sh -H hosts/lattepanda-1.env ros can      # solo esas etapas
 # Configuración que se carga, en este orden:
 #   common.env  ->  hosts/<equipo>.env  ->  secrets.env (opcional, NO se sube: WiFi)
-# Etapas: base red rt rtlimits ros ixxat can ws   (+ rtfix, manual, tras comprobar el kernel RT)
+# Etapas: base red rt rtlimits ros ixxat can ws   (+ manuales: rtfix tras comprobar el kernel RT,
+#         autostart tras comprobar el launch a mano)
 # Es idempotente: se puede relanzar entera o por etapas.
 
 set -euo pipefail
@@ -294,8 +295,73 @@ stage_ws() {
 }
 
 # ----------------------------------------------------------------------------
+stage_autostart() {
+  step "autostart: servicio systemd caddy-ai2 ($AUTOSTART_PKG $AUTOSTART_LAUNCH)"
+  local unit=/etc/systemd/system/caddy-ai2.service
+  local runner=/usr/local/bin/caddy-ai2-launch
+  local devs="" d
+  for d in $AUTOSTART_CAN_IFACES; do devs+=" sys-subsystem-net-devices-${d}.device"; done
+
+  # Lanzador: entorno ROS + espera a que las interfaces CAN estén UP (las sube la regla udev).
+  sudo tee "$runner" >/dev/null <<RUN
+#!/usr/bin/env bash
+# Generado por caddy_ai2_os_setup (etapa autostart). No editar: cambia hosts/<equipo>.env y relanza la etapa.
+set -eo pipefail
+for i in \$(seq 1 30); do
+  ok=1
+  for d in $AUTOSTART_CAN_IFACES; do
+    [[ "\$(cat /sys/class/net/\$d/operstate 2>/dev/null)" =~ ^(up|unknown)\$ ]] || ok=0
+  done
+  [[ \$ok -eq 1 ]] && break
+  sleep 1
+done
+source /opt/ros/$ROS_DISTRO/setup.bash
+source $WS_DIR/install/setup.bash
+${AUTOSTART_ENV}
+exec ros2 launch $AUTOSTART_PKG $AUTOSTART_LAUNCH $AUTOSTART_ARGS
+RUN
+  sudo chmod 755 "$runner"
+
+  sudo tee "$unit" >/dev/null <<UNIT
+# Generado por caddy_ai2_os_setup (etapa autostart).
+[Unit]
+Description=Caddy AI2 - ROS 2 bajo nivel ($AUTOSTART_PKG $AUTOSTART_LAUNCH)
+Wants=network-online.target
+After=network-online.target$devs
+Requires=$devs
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$USER
+Group=$(id -gn)
+SupplementaryGroups=realtime
+ExecStart=$runner
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=20
+LimitRTPRIO=99
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo systemctl daemon-reload
+  if [[ "${AUTOSTART_ENABLE}" == "yes" ]]; then
+    sudo systemctl enable caddy-ai2.service
+    echo "Activado: arrancará en el próximo inicio. Ahora: sudo systemctl start caddy-ai2"
+  else
+    sudo systemctl disable caddy-ai2.service 2>/dev/null || true
+    echo "Instalado pero DESACTIVADO (AUTOSTART_ENABLE=no)."
+    echo "Probar a mano:  sudo systemctl start caddy-ai2 ; journalctl -fu caddy-ai2"
+    echo "Dejarlo fijo:   AUTOSTART_ENABLE=yes en hosts/<equipo>.env y relanzar la etapa (o sudo systemctl enable caddy-ai2)"
+  fi
+}
+
+# ----------------------------------------------------------------------------
 ALL=(base red rt rtlimits ros ixxat can ws)
-EXTRA=(rtfix)
+EXTRA=(rtfix autostart)
 STAGES=("$@"); [[ ${#STAGES[@]} -eq 0 ]] && STAGES=("${ALL[@]}")
 for s in "${STAGES[@]}"; do
   declare -F "stage_$s" >/dev/null || { echo "Etapa desconocida: $s (válidas: ${ALL[*]} ${EXTRA[*]})"; exit 1; }
