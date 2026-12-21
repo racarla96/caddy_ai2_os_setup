@@ -73,6 +73,7 @@ stage_red() {
   fi
   [[ -z "$eth" ]] && { warn "No encuentro interfaz cableada; salto la etapa."; return; }
   local f=/etc/netplan/60-caddy-ai2.yaml
+  local wl; wl="$(ls /sys/class/net | grep -E '^wl' | head -n1 || true)"
   {
     echo "network:"
     echo "  version: 2"
@@ -81,7 +82,6 @@ stage_red() {
     echo "      dhcp4: false"
     echo "      addresses: [$ETH_ADDR]"
     if [[ -n "${WIFI_SSID:-}" ]]; then
-      local wl; wl="$(ls /sys/class/net | grep -E '^wl' | head -n1 || true)"
       if [[ -n "$wl" ]]; then
         $APT install wpasupplicant
         echo "  wifis:"
@@ -96,6 +96,15 @@ stage_red() {
     fi
   } | sudo tee "$f" >/dev/null
   sudo chmod 600 "$f"
+  # El instalador de Ubuntu deja su propio YAML (p. ej. 50-cloud-init.yaml) con dhcp4: true en la misma
+  # interfaz: eso mete un gateway por el cable del coche (sin internet) y gana a la WiFi. Se aparta.
+  for other in /etc/netplan/*.yaml; do
+    [[ "$other" == "$f" ]] && continue
+    if grep -qE "^[[:space:]]*(${eth}|${wl:-__none__}):" "$other"; then
+      echo "Aparto $other (define $eth/WiFi): copia en ${other}.bak"
+      sudo mv "$other" "${other}.bak"
+    fi
+  done
   sudo netplan generate
   echo "Escrito $f para $eth. Aplícalo DESDE LA CONSOLA (no por SSH) con: sudo netplan try"
 }
