@@ -209,6 +209,12 @@ stage_ixxat() {
   $APT install dkms build-essential "linux-headers-$(uname -r)" 2>/dev/null || \
     $APT install dkms build-essential
   [[ -d "/lib/modules/$(uname -r)/build" ]] || { warn "Faltan las cabeceras de $(uname -r)"; return 1; }
+  # El .deb de cabeceras del kernel RT no lleva .config y la instalación DKMS de HMS lo copia:
+  # se toma el de /boot (lo instala linux-image).
+  local kb; kb="$(readlink -f "/lib/modules/$(uname -r)/build")"
+  if [[ ! -f "$kb/.config" && -f "/boot/config-$(uname -r)" ]]; then
+    sudo cp "/boot/config-$(uname -r)" "$kb/.config"
+  fi
   local dir="$HERE/.cache/ixxat-socketcan-usb"
   if [[ ! -d "$dir/.git" ]]; then
     mkdir -p "$HERE/.cache"
@@ -219,7 +225,9 @@ stage_ixxat() {
   make -C "$dir" all
   sudo make -C "$dir" install
   sudo modprobe ix_usb_can || true
-  lsmod | grep -q ix_usb_can && echo "Módulo ix_usb_can cargado." || warn "ix_usb_can no se ha cargado (mira dmesg)."
+  [[ -d /sys/module/ix_usb_can ]] && echo "Módulo ix_usb_can cargado." || warn "ix_usb_can no se ha cargado (mira dmesg)."
+  dkms status ix_usb_can 2>/dev/null || true
+  modinfo -n ix_usb_can 2>/dev/null || warn "ix_usb_can no está instalado en /lib/modules: no cargará tras reiniciar."
   ip -br link | grep -i can || warn "Aún no hay interfaces CAN: desenchufa y enchufa los adaptadores."
 }
 
