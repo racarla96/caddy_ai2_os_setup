@@ -7,7 +7,7 @@
 #   bash install.sh -H hosts/lattepanda-1.env ros can      # solo esas etapas
 # Configuración que se carga, en este orden:
 #   common.env  ->  hosts/<equipo>.env  ->  secrets.env (opcional, NO se sube: WiFi)
-# Etapas: base red rt rtlimits ros ixxat can ws   (+ manuales: rtfix tras comprobar el kernel RT,
+# Etapas: base red rt rtlimits ros ixxat can sbg ws   (+ manuales: rtfix tras comprobar el kernel RT,
 #         joy con ssh -A para el mando, autostart tras comprobar el launch a mano)
 # Es idempotente: se puede relanzar entera o por etapas.
 
@@ -270,6 +270,65 @@ stage_can() {
 }
 
 # ----------------------------------------------------------------------------
+stage_sbg() {
+  step "sbg: SDK sbgCom de la IMU/GPS SBG IG-500N + regla udev /dev/sbg"
+  # El SDK va vendorizado en el paquete del sensor (sdk/sbgCom). Se toma del workspace si ya
+  # está clonado; si no, del repo del sensor. Se instala en /usr/local (lo busca su CMakeLists).
+  local src="$WS_DIR/src/$SBG_PKG/sdk/sbgCom"
+  if [[ ! -f "$src/CMakeLists.txt" ]]; then
+    local dir="$HERE/.cache/$SBG_PKG"
+    if [[ ! -d "$dir/.git" ]]; then
+      mkdir -p "$HERE/.cache"
+      git clone --depth 1 -b "$SBG_BRANCH" "$SBG_REPO" "$dir"
+    else
+      git -C "$dir" pull -q --ff-only || true
+    fi
+    src="$dir/sdk/sbgCom"
+  fi
+  local bld; bld="$(mktemp -d)"
+  # Librería estática enlazada dentro del plugin ros2_control (.so): tiene que ir con -fPIC.
+  cmake -S "$src" -B "$bld" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  cmake --build "$bld" -j"$(nproc)"
+  sudo cmake --install "$bld"
+  rm -rf "$bld"
+  [[ -f /usr/local/lib/libsbgCom.a && -f /usr/local/include/sbgCom/sbgCom.h ]] \
+    && echo "sbgCom instalado en /usr/local." || { warn "sbgCom no se instaló"; return 1; }
+
+  # Puerto serie: la IG-500N va por USB con un CP210x (10c4:ea60). Con SBG_SERIAL se fija
+  # por número de serie (por si hay otro CP210x enchufado).
+  local match='SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60"'
+  [[ -n "${SBG_SERIAL:-}" ]] && match+=", ATTRS{serial}==\"$SBG_SERIAL\""
+  echo "$match, MODE=\"0660\", GROUP=\"dialout\", SYMLINK+=\"sbg\"" \
+    | sudo tee /etc/udev/rules.d/83-sbg.rules >/dev/null
+  sudo rm -f /etc/udev/rules.d/sbg.rules   # la del initenv.sh antiguo del paquete
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger --subsystem-match=tty
+  sudo usermod -aG dialout "$USER"
+  echo "Regla /etc/udev/rules.d/83-sbg.rules -> /dev/sbg. Adaptadores CP210x vistos ahora:"
+  local t
+  for t in /sys/class/tty/ttyUSB*; do
+    [[ -e "$t" ]] || continue
+    udevadm info -a "$t" | grep -qE 'ATTRS\{idVendor\}=="10c4"' || continue
+    echo "  /dev/$(basename "$t"): $(udevadm info -a "$t" | grep -m1 'ATTRS{serial}' || echo 'sin serial')"
+  done
+  ls -l /dev/sbg 2>/dev/null || warn "Aún no existe /dev/sbg: enchufa la SBG (o desenchufa y enchufa)."
+
+  # El paquete cachea "sbgCom no encontrado" en su build: se borra para que lo vuelva a buscar.
+  if [[ -d "$WS_DIR/src" ]]; then
+    rm -rf "$WS_DIR/build/$SBG_PKG"
+    # shellcheck disable=SC1090
+    set +u; source "/opt/ros/$ROS_DISTRO/setup.bash"; set -u
+    ( cd "$WS_DIR" && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release \
+        --packages-select "$SBG_PKG" "$WS_PKG" )
+    [[ -f "$WS_DIR/install/$SBG_PKG/lib/libsbg_hardware_interface.so" ]] \
+      && echo "Plugin sbg_hardware_interface compilado." \
+      || warn "No se compiló el plugin de la SBG (mira el log de colcon)."
+  fi
+  echo "Cierra sesión y vuelve a entrar para que se aplique el grupo dialout."
+}
+
+# ----------------------------------------------------------------------------
 stage_ws() {
   step "ws: workspace lowlevel en $WS_DIR"
   # shellcheck disable=SC1090
@@ -431,7 +490,7 @@ UNIT
 }
 
 # ----------------------------------------------------------------------------
-ALL=(base red rt rtlimits ros ixxat can ws)
+ALL=(base red rt rtlimits ros ixxat can sbg ws)
 EXTRA=(rtfix joy autostart)
 STAGES=("$@"); [[ ${#STAGES[@]} -eq 0 ]] && STAGES=("${ALL[@]}")
 for s in "${STAGES[@]}"; do

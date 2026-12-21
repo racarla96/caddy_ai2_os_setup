@@ -63,6 +63,7 @@ sudo reboot
 | `can` | reglas udev `can_steer_drv` (1 Mbit) y `can_trac_drv` (125 kbit) por número de serie |
 | `joy` | (manual, con `ssh -A`) mando Bluetooth: bluez, `hid_nintendo` al arrancar, grupo `input` (SDL lee `/dev/input/event*`) y clona/compila `caddy_ai2_ros2_teleop_joy` (privado). El emparejamiento es a mano una vez |
 | `autostart` | (manual) servicio systemd `caddy-ai2`: espera a `can_steer_drv`/`can_trac_drv`, lanza `car.launch.py` con prioridad RT, se reinicia si cae. Con `AUTOSTART_JOY=yes` añade `caddy-ai2-joy` (mando), que arranca y para con el principal. Desactivado salvo `AUTOSTART_ENABLE=yes`. Logs: `journalctl -u caddy-ai2 -u caddy-ai2-joy` |
+| `sbg` | SDK `sbgCom` de la IMU/GPS SBG IG-500N en `/usr/local` (con `-fPIC`, lo enlaza el plugin ros2_control), regla udev `/dev/sbg` (CP210x `10c4:ea60`, opcional por `SBG_SERIAL`), grupo `dialout` y recompila el paquete del sensor si el workspace ya existe |
 | `ws` | clona el workspace con submódulos (HTTPS; remotos en `git@` para push con `ssh -A`), rosdep y `colcon build` |
 
 ### Kernel RT sin riesgo
@@ -87,6 +88,20 @@ bash install.sh -H hosts/lattepanda-1.env can ws
 ```
 
 Los logs quedan en `logs/`.
+
+### IMU/GPS SBG IG-500N
+
+En una instalación nueva va sola (la etapa `sbg` está antes de `ws`). En un equipo que ya
+tiene el workspace, primero se actualiza y luego se instala el SDK (recompila el paquete):
+
+```bash
+bash install.sh -H hosts/lattepanda-1.env ws sbg
+ls -l /dev/sbg                          # enlace al ttyUSB del CP210x de la SBG
+```
+
+`car.launch.py` la lanza en su propio controller_manager (`/sbg`); sin la SBG conectada
+reintenta cada 2 s sin afectar a dirección ni tracción. Topics:
+`/sbg/imu_sensor_broadcaster/imu` y `/sbg/gps_sensor_broadcaster/gps/fix`.
 
 ## Equipos
 
