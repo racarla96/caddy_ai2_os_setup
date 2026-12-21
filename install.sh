@@ -286,9 +286,9 @@ stage_ws() {
   $APT update
   rosdep update
   rosdep install --from-paths src --ignore-src -r -y \
-    --skip-keys "libmodbus $COLCON_SKIP" || warn "rosdep no resolvió alguna clave (revisa arriba)."
+    --skip-keys "libmodbus rviz2 $COLCON_SKIP" || warn "rosdep no resolvió alguna clave (revisa arriba)."
   colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release \
-    --packages-skip $COLCON_SKIP
+    --packages-ignore $COLCON_SKIP
   grep -q "$WS_DIR/install/setup.bash" ~/.bashrc || \
     echo "[ -f $WS_DIR/install/setup.bash ] && source $WS_DIR/install/setup.bash" >> ~/.bashrc
 }
