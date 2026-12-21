@@ -8,7 +8,7 @@
 # Configuración que se carga, en este orden:
 #   common.env  ->  hosts/<equipo>.env  ->  secrets.env (opcional, NO se sube: WiFi)
 # Etapas: base red rt rtlimits ros ixxat can ws   (+ manuales: rtfix tras comprobar el kernel RT,
-#         autostart tras comprobar el launch a mano)
+#         joy con ssh -A para el mando, autostart tras comprobar el launch a mano)
 # Es idempotente: se puede relanzar entera o por etapas.
 
 set -euo pipefail
@@ -295,6 +295,36 @@ stage_ws() {
 }
 
 # ----------------------------------------------------------------------------
+stage_joy() {
+  step "joy: mando por Bluetooth (bluez, hid_nintendo, grupo input) y paquete de teleoperación"
+  $APT install bluez "ros-$ROS_DISTRO-joy"
+  sudo systemctl enable --now bluetooth
+  # Modo Switch del Datafrog S80: hid_nintendo debe estar cargado ANTES de emparejar/conectar,
+  # si no el mando entra en HID simple (botones sí, sticks no).
+  echo hid_nintendo | sudo tee /etc/modules-load.d/hid_nintendo.conf >/dev/null
+  sudo modprobe hid_nintendo || warn "No se pudo cargar hid_nintendo"
+  # game_controller_node (SDL) lee /dev/input/event*, que son root:input. Por SSH no hay ACL de logind.
+  sudo usermod -aG input "$USER"
+  # Paquete del mando (repo privado: se clona por SSH, entrar con ssh -A)
+  if [[ ! -d "$WS_DIR/src/$JOY_PKG" ]]; then
+    git clone -b "$JOY_BRANCH" "$JOY_REPO" "$WS_DIR/src/$JOY_PKG" || \
+      { warn "No se pudo clonar $JOY_REPO (¿entraste con ssh -A?)."; return 1; }
+  fi
+  # shellcheck disable=SC1090
+  set +u; source "/opt/ros/$ROS_DISTRO/setup.bash"; set -u
+  ( cd "$WS_DIR" && colcon build --symlink-install --packages-select "$JOY_PKG" )
+  if [[ -n "${JOY_MAC:-}" ]]; then
+    bluetoothctl trust "$JOY_MAC" || true
+    echo "Mando $JOY_MAC marcado como de confianza (debe estar ya emparejado: Paired/Bonded yes)."
+  else
+    echo "Empareja el mando una vez (HOME+X hasta parpadeo rápido):"
+    echo "  bluetoothctl -> power on, agent on, default-agent, scan on, pair <MAC>, trust <MAC>, connect <MAC>"
+    echo "  y apunta la MAC en hosts/<equipo>.env (JOY_MAC)."
+  fi
+  echo "Cierra sesión y vuelve a entrar para que se aplique el grupo input."
+}
+
+# ----------------------------------------------------------------------------
 stage_autostart() {
   step "autostart: servicio systemd caddy-ai2 ($AUTOSTART_PKG $AUTOSTART_LAUNCH)"
   local unit=/etc/systemd/system/caddy-ai2.service
@@ -347,7 +377,48 @@ LimitMEMLOCK=infinity
 [Install]
 WantedBy=multi-user.target
 UNIT
+  # Mando: servicio aparte, ligado al principal (arranca y para con él).
+  local junit=/etc/systemd/system/caddy-ai2-joy.service jrunner=/usr/local/bin/caddy-ai2-joy
+  if [[ "${AUTOSTART_JOY}" == "yes" ]]; then
+    sudo tee "$jrunner" >/dev/null <<RUN
+#!/usr/bin/env bash
+# Generado por caddy_ai2_os_setup (etapa autostart).
+set -eo pipefail
+source /opt/ros/$ROS_DISTRO/setup.bash
+source $WS_DIR/install/setup.bash
+${AUTOSTART_ENV}
+exec ros2 launch $JOY_PKG joy_teleop.launch.py $AUTOSTART_JOY_ARGS
+RUN
+    sudo chmod 755 "$jrunner"
+    sudo tee "$junit" >/dev/null <<UNIT
+# Generado por caddy_ai2_os_setup (etapa autostart).
+[Unit]
+Description=Caddy AI2 - mando (teleop joy)
+After=caddy-ai2.service bluetooth.target
+PartOf=caddy-ai2.service
+
+[Service]
+Type=simple
+User=$USER
+Group=$(id -gn)
+SupplementaryGroups=input
+ExecStart=$jrunner
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=caddy-ai2.service
+UNIT
+  else
+    sudo systemctl disable caddy-ai2-joy.service 2>/dev/null || true
+    sudo rm -f "$junit" "$jrunner"
+  fi
   sudo systemctl daemon-reload
+  if [[ "${AUTOSTART_JOY}" == "yes" ]]; then
+    sudo systemctl enable caddy-ai2-joy.service   # WantedBy=caddy-ai2: arranca con el principal
+  fi
   if [[ "${AUTOSTART_ENABLE}" == "yes" ]]; then
     sudo systemctl enable caddy-ai2.service
     echo "Activado: arrancará en el próximo inicio. Ahora: sudo systemctl start caddy-ai2"
@@ -361,7 +432,7 @@ UNIT
 
 # ----------------------------------------------------------------------------
 ALL=(base red rt rtlimits ros ixxat can ws)
-EXTRA=(rtfix autostart)
+EXTRA=(rtfix joy autostart)
 STAGES=("$@"); [[ ${#STAGES[@]} -eq 0 ]] && STAGES=("${ALL[@]}")
 for s in "${STAGES[@]}"; do
   declare -F "stage_$s" >/dev/null || { echo "Etapa desconocida: $s (válidas: ${ALL[*]} ${EXTRA[*]})"; exit 1; }

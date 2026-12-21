@@ -61,7 +61,8 @@ sudo reboot
 | `ros` | ROS 2 Jazzy (ros-base, ros2_control, ros2_controllers, rosdep) |
 | `ixxat` | driver SocketCAN de HMS para los IXXAT USB-to-CAN V2 (`ix_usb_can`, DKMS). No viene en ningún kernel |
 | `can` | reglas udev `can_steer_drv` (1 Mbit) y `can_trac_drv` (125 kbit) por número de serie |
-| `autostart` | (manual) servicio systemd `caddy-ai2`: espera a `can_steer_drv`/`can_trac_drv`, lanza `car.launch.py` con prioridad RT, se reinicia si cae. Desactivado salvo `AUTOSTART_ENABLE=yes`. Logs: `journalctl -u caddy-ai2` |
+| `joy` | (manual, con `ssh -A`) mando Bluetooth: bluez, `hid_nintendo` al arrancar, grupo `input` (SDL lee `/dev/input/event*`) y clona/compila `caddy_ai2_ros2_teleop_joy` (privado). El emparejamiento es a mano una vez |
+| `autostart` | (manual) servicio systemd `caddy-ai2`: espera a `can_steer_drv`/`can_trac_drv`, lanza `car.launch.py` con prioridad RT, se reinicia si cae. Con `AUTOSTART_JOY=yes` añade `caddy-ai2-joy` (mando), que arranca y para con el principal. Desactivado salvo `AUTOSTART_ENABLE=yes`. Logs: `journalctl -u caddy-ai2 -u caddy-ai2-joy` |
 | `ws` | clona el workspace con submódulos (HTTPS; remotos en `git@` para push con `ssh -A`), rosdep y `colcon build` |
 
 ### Kernel RT sin riesgo
