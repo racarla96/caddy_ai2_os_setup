@@ -59,6 +59,7 @@ sudo reboot
 | `rtfix` | (manual) dejar el kernel RT como predeterminado una vez comprobado y quitar el menú de GRUB (arranque directo; Esc lo muestra) |
 | `rtlimits` | grupo `realtime`: rtprio 99 y memlock ilimitado |
 | `ros` | ROS 2 Jazzy (ros-base, ros2_control, ros2_controllers, rosdep) |
+| `ixxat` | driver SocketCAN de HMS para los IXXAT USB-to-CAN V2 (`ix_usb_can`, DKMS). No viene en ningún kernel |
 | `can` | reglas udev `can_steer_drv` (1 Mbit) y `can_trac_drv` (125 kbit) por número de serie |
 | `ws` | clona el workspace con submódulos (HTTPS; remotos en `git@` para push con `ssh -A`), rosdep y `colcon build` |
 

@@ -7,7 +7,7 @@
 #   bash install.sh -H hosts/lattepanda-1.env ros can      # solo esas etapas
 # Configuración que se carga, en este orden:
 #   common.env  ->  hosts/<equipo>.env  ->  secrets.env (opcional, NO se sube: WiFi)
-# Etapas: base red rt rtlimits ros can ws   (+ rtfix, manual, tras comprobar el kernel RT)
+# Etapas: base red rt rtlimits ros ixxat can ws   (+ rtfix, manual, tras comprobar el kernel RT)
 # Es idempotente: se puede relanzar entera o por etapas.
 
 set -euo pipefail
@@ -201,6 +201,29 @@ stage_ros() {
 }
 
 # ----------------------------------------------------------------------------
+stage_ixxat() {
+  step "ixxat: driver SocketCAN de HMS para IXXAT USB-to-CAN V2 (no está en el kernel)"
+  # Ni el kernel vanilla (6.12-rt) ni el genérico de Ubuntu 24.04 traen este driver.
+  # Fuente oficial de HMS, fijado a un commit probado; se instala con DKMS para que se
+  # recompile solo si cambia el kernel.
+  $APT install dkms build-essential "linux-headers-$(uname -r)" 2>/dev/null || \
+    $APT install dkms build-essential
+  [[ -d "/lib/modules/$(uname -r)/build" ]] || { warn "Faltan las cabeceras de $(uname -r)"; return 1; }
+  local dir="$HERE/.cache/ixxat-socketcan-usb"
+  if [[ ! -d "$dir/.git" ]]; then
+    mkdir -p "$HERE/.cache"
+    git clone https://github.com/hms-networks/ixxat-socketcan-usb.git "$dir"
+  fi
+  git -C "$dir" fetch -q origin
+  git -C "$dir" checkout -q "$IXXAT_COMMIT"
+  make -C "$dir" all
+  sudo make -C "$dir" install
+  sudo modprobe ix_usb_can || true
+  lsmod | grep -q ix_usb_can && echo "Módulo ix_usb_can cargado." || warn "ix_usb_can no se ha cargado (mira dmesg)."
+  ip -br link | grep -i can || warn "Aún no hay interfaces CAN: desenchufa y enchufa los adaptadores."
+}
+
+# ----------------------------------------------------------------------------
 can_rule() {  # nombre serial bitrate fichero
   local name=$1 serial=$2 bitrate=$3 file=$4
   if [[ -z "$serial" ]]; then
@@ -260,7 +283,7 @@ stage_ws() {
 }
 
 # ----------------------------------------------------------------------------
-ALL=(base red rt rtlimits ros can ws)
+ALL=(base red rt rtlimits ros ixxat can ws)
 EXTRA=(rtfix)
 STAGES=("$@"); [[ ${#STAGES[@]} -eq 0 ]] && STAGES=("${ALL[@]}")
 for s in "${STAGES[@]}"; do
