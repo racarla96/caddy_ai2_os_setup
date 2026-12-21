@@ -282,6 +282,9 @@ stage_ws() {
     git -C "$WS_DIR" -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init --recursive
   fi
   cd "$WS_DIR"
+  # Índices de apt al día: si no, rosdep pide versiones que ya no están en el mirror (404).
+  $APT update
+  rosdep update
   rosdep install --from-paths src --ignore-src -r -y \
     --skip-keys "libmodbus $COLCON_SKIP" || warn "rosdep no resolvió alguna clave (revisa arriba)."
   colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release \
