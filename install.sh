@@ -213,11 +213,24 @@ can_rule() {  # nombre serial bitrate fichero
 }
 stage_can() {
   step "can: reglas udev can_steer_drv / can_trac_drv"
-  echo "Adaptadores CAN vistos ahora:"
+  echo "Adaptadores CAN vistos ahora (interfaces de red tipo CAN):"
+  local found=0
   for i in /sys/class/net/*; do
     [[ "$(cat "$i/type" 2>/dev/null)" == "280" ]] || continue
+    found=1
     echo "  $(basename "$i"): $(udevadm info -a "$i" | grep -m1 'ATTRS{serial}' || echo 'sin serial')"
   done
+  if [[ $found -eq 0 ]]; then
+    warn "No hay ninguna interfaz CAN. Diagnóstico:"
+    echo "--- lsusb ---";            lsusb
+    echo "--- interfaces ---";       ls /sys/class/net
+    echo "--- módulos CAN cargados ---"; lsmod | grep -Ei 'can|gs_usb|peak|slcan|candlelight' || echo "(ninguno)"
+    echo "--- dmesg usb/can ---";    sudo dmesg | grep -Ei 'can|gs_usb|peak_usb|slcan|ch341|ftdi' | tail -15
+    echo "--- soporte CAN en el kernel ($(uname -r)) ---"
+    for m in can can_raw can_dev gs_usb peak_usb slcan; do
+      printf '  %-10s ' "$m"; modinfo "$m" >/dev/null 2>&1 && echo "disponible" || echo "NO"
+    done
+  fi
   can_rule can_steer_drv "${CAN_STEER_SERIAL:-}" 1000000 /etc/udev/rules.d/81-can-usb-steering.rules
   can_rule can_trac_drv  "${CAN_TRAC_SERIAL:-}"  125000  /etc/udev/rules.d/82-can-usb-traction.rules
   sudo udevadm control --reload-rules
