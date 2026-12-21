@@ -66,47 +66,47 @@ stage_base() {
 
 # ----------------------------------------------------------------------------
 stage_red() {
-  step "red: netplan (cable al coche + WiFi opcional)"
+  step "red: netplan (cable al coche + WiFi, la WiFi manda en las rutas)"
   local eth="${ETH_IFACE:-}"
   if [[ -z "$eth" ]]; then
     eth="$(ls /sys/class/net | grep -E '^(en|eth)' | head -n1 || true)"
   fi
   [[ -z "$eth" ]] && { warn "No encuentro interfaz cableada; salto la etapa."; return; }
-  local f=/etc/netplan/60-caddy-ai2.yaml
   local wl; wl="$(ls /sys/class/net | grep -E '^wl' | head -n1 || true)"
+  local f=/etc/netplan/60-caddy-ai2.yaml
+  # Netplan fusiona los YAML por orden alfabético: este (60-) se superpone al del instalador (50-cloud-init)
+  # sin tocarlo, así que no se pierden las credenciales WiFi que ya existan.
+  # Cable: DHCP + IP fija del coche, pero con métrica ALTA (menos prioridad) -> la ruta por defecto la lleva la WiFi.
+  # WiFi: métrica BAJA (más prioridad).
   {
     echo "network:"
     echo "  version: 2"
     echo "  ethernets:"
     echo "    $eth:"
-    echo "      dhcp4: false"
+    echo "      dhcp4: true"
+    echo "      dhcp4-overrides:"
+    echo "        route-metric: ${ETH_METRIC}"
     echo "      addresses: [$ETH_ADDR]"
-    if [[ -n "${WIFI_SSID:-}" ]]; then
-      if [[ -n "$wl" ]]; then
+    if [[ -n "$wl" ]]; then
+      echo "  wifis:"
+      echo "    $wl:"
+      echo "      dhcp4: true"
+      echo "      dhcp4-overrides:"
+      echo "        route-metric: ${WIFI_METRIC}"
+      if [[ -n "${WIFI_SSID:-}" ]]; then
         $APT install wpasupplicant
-        echo "  wifis:"
-        echo "    $wl:"
-        echo "      dhcp4: true"
         echo "      access-points:"
         echo "        \"$WIFI_SSID\":"
         echo "          password: \"$WIFI_PASS\""
-      else
-        warn "Hay WIFI_SSID pero no encuentro interfaz wl*."
       fi
+    elif [[ -n "${WIFI_SSID:-}" ]]; then
+      warn "Hay WIFI_SSID pero no encuentro interfaz wl*."
     fi
   } | sudo tee "$f" >/dev/null
   sudo chmod 600 "$f"
-  # El instalador de Ubuntu deja su propio YAML (p. ej. 50-cloud-init.yaml) con dhcp4: true en la misma
-  # interfaz: eso mete un gateway por el cable del coche (sin internet) y gana a la WiFi. Se aparta.
-  for other in /etc/netplan/*.yaml; do
-    [[ "$other" == "$f" ]] && continue
-    if grep -qE "^[[:space:]]*(${eth}|${wl:-__none__}):" "$other"; then
-      echo "Aparto $other (define $eth/WiFi): copia en ${other}.bak"
-      sudo mv "$other" "${other}.bak"
-    fi
-  done
   sudo netplan generate
-  echo "Escrito $f para $eth. Aplícalo DESDE LA CONSOLA (no por SSH) con: sudo netplan try"
+  echo "Escrito $f ($eth metric ${ETH_METRIC}, WiFi metric ${WIFI_METRIC}). Aplícalo DESDE LA CONSOLA con: sudo netplan try"
+  echo "Comprueba después: ip -4 -br a  y  ip route (la 'default' preferida debe ser la de la WiFi)"
 }
 
 # ----------------------------------------------------------------------------
